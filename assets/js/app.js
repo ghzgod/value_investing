@@ -8,7 +8,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const HISTORY_KEY = 'vi.history.v1';
-const CACHE_KEY = 'vi.cache.v2';
+const CACHE_KEY = 'vi.cache.v3';
 const CACHE_TTL = 10 * 60 * 1000; // re-appraise after 10 minutes
 
 // ---- appraisal cache (full result incl. history, so ledger clicks are instant)
@@ -78,7 +78,7 @@ function revalue(c) {
   const damp = conservativeEps(c.fundamentals.eps, c.fundamentals.forwardEps);
   c.epsUsed = damp.eps;
   c.epsDamped = damp.damped;
-  c.intrinsic = grahamValue(c.epsUsed, c.growthUsed, c.aaaYield);
+  c.intrinsic = c.epsUsed > 0 ? grahamValue(c.epsUsed, c.growthUsed, c.aaaYield) : null;
   c.discount = discount(c.price, c.intrinsic);
 }
 
@@ -233,10 +233,11 @@ function renderResult(c, { cachedAt = null } = {}) {
   right.appendChild(el('hr', 'verdict__divider'));
   const valRow = el('div', 'verdict__row');
   valRow.appendChild(el('span', 'verdict__label', 'Graham says'));
-  valRow.appendChild(el('span', 'verdict__num verdict__value', c.intrinsic == null ? '–' : fmtMoney(c.intrinsic, c.currency)));
+  valRow.appendChild(el('span', 'verdict__num verdict__value', valueText(c)));
   right.appendChild(valRow);
+  right.appendChild(valueNote(c));
 
-  right.appendChild(verdictStamp(c.discount));
+  right.appendChild(verdictStamp(c.discount, c));
   result.append(left, right);
 
   // --- full-width: show the math, then let them play with it ---
@@ -321,9 +322,11 @@ function buildPlayground(c) {
     revalue(c);
     // update verdict panel + formula card in place
     const num = document.querySelector('.verdict__value');
-    if (num) num.textContent = c.intrinsic == null ? '–' : fmtMoney(c.intrinsic, c.currency);
+    if (num) num.textContent = valueText(c);
+    const oldNote = document.querySelector('.verdict__note');
+    if (oldNote) oldNote.replaceWith(valueNote(c));
     const oldStamp = document.querySelector('.stamp');
-    if (oldStamp) oldStamp.replaceWith(verdictStamp(c.discount));
+    if (oldStamp) oldStamp.replaceWith(verdictStamp(c.discount, c));
     const card = document.querySelector('.formula');
     if (card) card.replaceWith(buildFormulaCard(c));
     buyOut.textContent = buyText();
@@ -361,8 +364,26 @@ function buildPlayground(c) {
   return box;
 }
 
-function verdictStamp(disc) {
+const noEarnings = (c) => !(c.epsUsed > 0);
+const valueText = (c) => (c.intrinsic == null || noEarnings(c) ? 'n/a' : fmtMoney(c.intrinsic, c.currency));
+function valueNote(c) {
+  const p = el('p', 'verdict__note');
+  if (noEarnings(c)) {
+    p.textContent = c.fundamentals.eps == null
+      ? 'No earnings figure was found, so the Graham formula has nothing to work with.'
+      : `The Graham formula needs positive earnings. Trailing EPS is ${fmtMoney(c.fundamentals.eps, c.currency)}.`;
+  } else p.hidden = true;
+  return p;
+}
+
+function verdictStamp(disc, c) {
   const stamp = el('div', 'stamp');
+  if (c && noEarnings(c)) {
+    stamp.classList.add('is-fair');
+    stamp.append('No Graham value');
+    stamp.appendChild(el('small', null, 'earnings are not positive'));
+    return stamp;
+  }
   if (disc == null) {
     stamp.classList.add('is-fair');
     stamp.append('Uncertain');
