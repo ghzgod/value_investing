@@ -3,12 +3,12 @@ import {
   grahamValue, discount, estimateGrowth, conservativeEps, runBacktest,
 } from './finance.js';
 import {
-  sanitizeTicker, fetchChart, fetchFundamentals, loadSnapshot, fetchAAAYield,
+  sanitizeTicker, lookupQuote, fetchHistory, fundamentalsFrom, loadSnapshot, fetchAAAYield,
 } from './data.js';
 
 const $ = (id) => document.getElementById(id);
 const HISTORY_KEY = 'vi.history.v1';
-const CACHE_KEY = 'vi.cache.v1';
+const CACHE_KEY = 'vi.cache.v2';
 const CACHE_TTL = 10 * 60 * 1000; // re-appraise after 10 minutes
 
 // ---- appraisal cache (full result incl. history, so ledger clicks are instant)
@@ -43,6 +43,9 @@ const fmtBig = (n) => {
   if (a >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
   return fmtMoney(n);
 };
+// "Dec 3, 4:00 PM EST": the snapshot's quote time in the reader's own zone.
+const fmtStamp = (ms) => !isFinite(ms) ? 'an unknown time'
+  : new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 const fmtSortino = (s) => (s === Infinity ? '∞' : s == null ? '–' : s.toFixed(2));
 // Safe DOM text node builder (never innerHTML with fetched/user data → no XSS).
 const el = (tag, cls, text) => {
@@ -105,32 +108,32 @@ async function appraise(rawTicker, { force = false } = {}) {
 
   const status = loadingRow(`Appraising ${ticker}…`);
   result.replaceChildren(status);
-  const slowTimer = setTimeout(() => {
-    status.lastChild.textContent = ` Appraising ${ticker}… public data relays are slow today – still fetching.`;
-  }, 6000);
   $('lookupBtn').disabled = true;
 
   try {
     const snapshot = await loadSnapshot();
-    // Fundamentals never throw (they fall back to snapshot/none). Live chart
-    // (price + history) can fail on flaky public proxies – degrade gracefully.
-    // Fetch both in PARALLEL: this halves worst-case wait on slow relays.
-    const [fundRes, chartRes] = await Promise.allSettled([
-      fetchFundamentals(ticker, snapshot),
-      fetchChart(ticker),
+    const sp = snapshot?.byTicker?.get(ticker);
+    // The Action-built snapshot covers every US-listed common stock. Monthly
+    // history for the backtest is fetched in parallel; it is optional.
+    const [{ rec, generated, unavailable }, history] = await Promise.all([
+      lookupQuote(ticker),
+      fetchHistory(ticker),
     ]);
-    const fund = fundRes.value; // fetchFundamentals never rejects
-    let chart, priceSource = 'live';
-    if (chartRes.status === 'fulfilled') {
-      chart = chartRes.value;
+    let fund, chart, asOf;
+    if (rec && rec.p != null) {
+      fund = fundamentalsFrom(rec, sp);
+      chart = { price: rec.p, currency: 'USD', name: rec.n, exchange: rec.x || null, history };
+      asOf = rec.t ? rec.t * 1000 : Date.parse(generated);
+    } else if (sp && sp.price != null) {
+      // Wider snapshot unavailable: fall back to the bundled S&P 500 file.
+      fund = fundamentalsFrom({ n: sp.name, s: sp.sector, e: sp.eps, f: sp.forwardEps, g: sp.growth,
+        r: sp.revGrowth, m: sp.marketCap, pe: sp.pe, pb: sp.pb }, sp);
+      chart = { price: sp.price, currency: 'USD', name: sp.name, exchange: null, history };
+      asOf = Date.parse(snapshot.generated);
+    } else if (unavailable) {
+      throw new Error('The price snapshot couldn’t be loaded. Check your connection and try again in a minute.');
     } else {
-      const snap = snapshot?.byTicker?.get(ticker);
-      if (snap && snap.price != null) {
-        chart = { price: snap.price, currency: 'USD', name: snap.name, exchange: null, history: [] };
-        priceSource = 'snapshot';
-      } else {
-        throw new Error('Live price is unavailable right now, and this ticker isn’t in the offline snapshot.');
-      }
+      throw new Error(`${ticker} isn’t in the list of US-listed common stocks (data from ${fmtStamp(Date.parse(generated))}). Check the spelling, or try the share-class form such as BRK.B. ETFs, funds, warrants and non-US listings aren’t covered.`);
     }
 
     const a = readAssumptions();
@@ -151,17 +154,16 @@ async function appraise(rawTicker, { force = false } = {}) {
       growthInfo,
       aaaYield: a.aaaYield,
       aaaMeta: aaaLive,
-      priceSource,
-      snapshotDate: snapshot?.generated,
+      priceSource: 'snapshot',
+      asOf,
     };
     revalue(c);
     showResult(c);
     cacheSet(ticker, c);
     saveHistory(c);
   } catch (err) {
-    renderNotice(result, `Couldn’t appraise ${ticker}. ${err.message || 'Data source unavailable – try again in a moment.'}`);
+    renderNotice(result, err.message || `Couldn’t appraise ${ticker}. Try again in a moment.`);
   } finally {
-    clearTimeout(slowTimer);
     $('lookupBtn').disabled = false;
   }
 }
@@ -208,18 +210,12 @@ function renderResult(c, { cachedAt = null } = {}) {
   }
   left.appendChild(table);
 
-  const srcMap = { live: 'live · stockanalysis.com', snapshot: 'bundled S&P 500 snapshot', none: 'no fundamentals found' };
+  const srcMap = { snapshot: 'scheduled snapshot', none: 'no fundamentals found' };
   const src = el('p', 'src-note');
   src.append('Fundamentals: ');
   src.appendChild(el('code', null, srcMap[f.source] || f.source));
-  src.append('. Price: ');
-  if (c.priceSource === 'snapshot') {
-    src.appendChild(el('code', null, `snapshot ${c.snapshotDate || ''}`));
-    src.append(' (live feed busy – backtest paused).');
-  } else {
-    src.appendChild(el('code', null, 'live'));
-    src.append('.');
-  }
+  src.append(`. Price and fundamentals as of ${fmtStamp(c.asOf)}`);
+  src.append(c.history?.length ? '.' : '; no price history captured, so the backtest is off.');
   left.appendChild(src);
 
   // manual entry fallback when we couldn't value it
@@ -233,6 +229,7 @@ function renderResult(c, { cachedAt = null } = {}) {
   priceRow.appendChild(el('span', 'verdict__label', 'Market says'));
   priceRow.appendChild(el('span', 'verdict__num verdict__price', fmtMoney(c.price, c.currency)));
   right.appendChild(priceRow);
+  if (c.asOf) right.appendChild(el('p', 'verdict__asof', `as of ${fmtStamp(c.asOf)}`));
   right.appendChild(el('hr', 'verdict__divider'));
   const valRow = el('div', 'verdict__row');
   valRow.appendChild(el('span', 'verdict__label', 'Graham says'));

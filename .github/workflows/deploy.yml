@@ -18,6 +18,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Latest market snapshot, built by data.yml onto its own branch.
+      - name: Add market snapshot
+        run: |
+          if git fetch --depth=1 origin data-snapshot; then
+            mkdir -p data/us
+            git archive FETCH_HEAD | tar -x -C data/us
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
