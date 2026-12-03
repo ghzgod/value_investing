@@ -1,6 +1,6 @@
 // app.js – UI controller. Wires the DOM to the pure logic + data layer.
 import {
-  grahamValue, discount, estimateGrowth, conservativeEps, runBacktest,
+  grahamValue, discount, estimateGrowth, runBacktest, pickBasis, basisValue,
 } from './finance.js';
 import {
   sanitizeTicker, lookupQuote, fetchHistory, fundamentalsFrom, loadSnapshot, fetchAAAYield,
@@ -8,7 +8,8 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const HISTORY_KEY = 'vi.history.v1';
-const CACHE_KEY = 'vi.cache.v3';
+const CACHE_KEY = 'vi.cache.v4';
+const LAST_KEY = 'vi.last.v1';
 const CACHE_TTL = 10 * 60 * 1000; // re-appraise after 10 minutes
 
 // ---- appraisal cache (full result incl. history, so ledger clicks are instant)
@@ -29,6 +30,10 @@ function cacheSet(ticker, data) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(store)); } catch (_) { /* quota – skip */ }
 }
 
+// ---- last symbol (survives a refresh) ----
+function rememberTicker(t) { try { localStorage.setItem(LAST_KEY, t); } catch (_) { /* private mode */ } }
+function lastTicker() { try { return localStorage.getItem(LAST_KEY) || ''; } catch (_) { return ''; } }
+
 // ---- formatting helpers ----
 const fmtMoney = (n, cur = 'USD') =>
   n == null || !isFinite(n)
@@ -46,7 +51,7 @@ const fmtBig = (n) => {
 // "Dec 3, 4:00 PM EST": the snapshot's quote time in the reader's own zone.
 const fmtStamp = (ms) => !isFinite(ms) ? 'an unknown time'
   : new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-const fmtSortino = (s) => (s === Infinity ? '∞' : s == null ? '–' : s.toFixed(2));
+const fmtSortino = (s) => (s == null || !isFinite(s) ? '–' : s.toFixed(2));
 // Safe DOM text node builder (never innerHTML with fetched/user data → no XSS).
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -75,10 +80,12 @@ function readAssumptions() {
 // Recompute value/discount for `c` from its stored fundamentals + the current
 // g / Y inputs. Pure recalc – no network.
 function revalue(c) {
-  const damp = conservativeEps(c.fundamentals.eps, c.fundamentals.forwardEps);
-  c.epsUsed = damp.eps;
-  c.epsDamped = damp.damped;
-  c.intrinsic = c.epsUsed > 0 ? grahamValue(c.epsUsed, c.growthUsed, c.aaaYield) : null;
+  const f = c.fundamentals;
+  const basis = pickBasis({ eps: f.eps, forwardEps: f.forwardEps, bookValue: f.bookValue });
+  c.basis = basis.kind; // 'trailing' | 'forward' | 'book' | null
+  c.epsUsed = basis.value;
+  c.epsDamped = basis.damped;
+  c.intrinsic = basisValue(basis, c.growthUsed, c.aaaYield);
   c.discount = discount(c.price, c.intrinsic);
 }
 
@@ -103,7 +110,7 @@ async function appraise(rawTicker, { force = false } = {}) {
   // Fresh cache hit (≤10 min) renders instantly – no refetch, no spinner.
   if (!force) {
     const hit = cacheGet(ticker);
-    if (hit) { showResult(hit.data, { cachedAt: hit.ts }); saveHistory(hit.data); return; }
+    if (hit) { showResult(hit.data, { cachedAt: hit.ts }); saveHistory(hit.data); rememberTicker(ticker); return; }
   }
 
   const status = loadingRow(`Appraising ${ticker}…`);
@@ -112,7 +119,7 @@ async function appraise(rawTicker, { force = false } = {}) {
 
   try {
     const snapshot = await loadSnapshot();
-    const sp = snapshot?.byTicker?.get(ticker);
+    const sp = snapshot?.byTicker?.get(ticker.replace(/\./g, '-'));
     // The Action-built snapshot covers every US-listed common stock. Monthly
     // history for the backtest is fetched in parallel; it is optional.
     const [{ rec, generated, unavailable }, history] = await Promise.all([
@@ -127,7 +134,7 @@ async function appraise(rawTicker, { force = false } = {}) {
     } else if (sp && sp.price != null) {
       // Wider snapshot unavailable: fall back to the bundled S&P 500 file.
       fund = fundamentalsFrom({ n: sp.name, s: sp.sector, e: sp.eps, f: sp.forwardEps, g: sp.growth,
-        r: sp.revGrowth, m: sp.marketCap, pe: sp.pe, pb: sp.pb }, sp);
+        r: sp.revGrowth, m: sp.marketCap, pe: sp.pe, pb: sp.pb, b: sp.bookValue, p: sp.price }, sp);
       chart = { price: sp.price, currency: 'USD', name: sp.name, exchange: null, history };
       asOf = Date.parse(snapshot.generated);
     } else if (unavailable) {
@@ -161,6 +168,7 @@ async function appraise(rawTicker, { force = false } = {}) {
     showResult(c);
     cacheSet(ticker, c);
     saveHistory(c);
+    rememberTicker(ticker);
   } catch (err) {
     renderNotice(result, err.message || `Couldn’t appraise ${ticker}. Try again in a moment.`);
   } finally {
@@ -196,10 +204,13 @@ function renderResult(c, { cachedAt = null } = {}) {
     ['Market price', fmtMoney(c.price, c.currency)],
     ['Market cap', fmtBig(f.marketCap)],
     ['EPS (trailing)', f.eps == null ? '–' : fmtMoney(f.eps, c.currency)],
+    ...(c.basis === 'forward' ? [['Forward EPS (used)', fmtMoney(c.epsUsed, c.currency)]] : []),
+    ...(c.basis !== 'forward' && f.forwardEps > 0 ? [['Forward EPS', fmtMoney(f.forwardEps, c.currency)]] : []),
     ...(c.epsDamped ? [['EPS used (damped)', fmtMoney(c.epsUsed, c.currency)]] : []),
     ['Growth used (g)', `${c.growthUsed.toFixed(1)}%`],
     ['P/E', f.pe == null ? '–' : f.pe.toFixed(1)],
     ['P/B', f.pb == null ? '–' : f.pb.toFixed(2)],
+    ...(f.bookValue > 0 ? [[c.basis === 'book' ? 'Book value per share (used)' : 'Book value per share', fmtMoney(f.bookValue, c.currency)]] : []),
     ['AAA yield (Y)', `${c.aaaYield.toFixed(1)}%`],
   ];
   for (const [k, v] of rows) {
@@ -252,18 +263,25 @@ function buildFormulaCard(c) {
   card.appendChild(el('h3', 'formula__title', 'The math, shown honestly'));
 
   const eq = el('p', 'formula__eq');
-  if (c.intrinsic != null && c.intrinsic > 0) {
+  if (c.basis === 'book') {
+    eq.textContent = `V = book value per share = ${fmtMoney(c.intrinsic, c.currency)}`;
+  } else if (c.intrinsic != null && c.intrinsic > 0) {
+    const tag = c.basis === 'forward' ? ' (forward EPS)' : '';
     eq.textContent =
-      `V = ${fmtMoney(c.epsUsed, c.currency)} × (8.5 + 2×${c.growthUsed.toFixed(1)}) × 4.4 ÷ ${c.aaaYield.toFixed(2)} = ${fmtMoney(c.intrinsic, c.currency)}`;
+      `V = ${fmtMoney(c.epsUsed, c.currency)}${tag} × (8.5 + 2×${c.growthUsed.toFixed(1)}) × 4.4 ÷ ${c.aaaYield.toFixed(2)} = ${fmtMoney(c.intrinsic, c.currency)}`;
   } else {
-    eq.textContent = 'V = EPS × (8.5 + 2g) × 4.4 ÷ Y – needs positive earnings to work.';
+    eq.textContent = 'V = EPS × (8.5 + 2g) × 4.4 ÷ Y – no earnings or book value to work with.';
   }
   card.appendChild(eq);
 
   const why = el('ul', 'formula__why');
   const li = (text) => why.appendChild(el('li', null, text));
 
-  if (c.epsDamped) {
+  if (c.basis === 'forward') {
+    li(`EPS: ${basisReason(c)} The formula runs on analysts' forward EPS, ${fmtMoney(c.epsUsed, c.currency)}.`);
+  } else if (c.basis === 'book') {
+    li(`Book value per share: ${basisReason(c)} Book value, ${fmtMoney(c.intrinsic, c.currency)} per share, is used as an asset-based floor. The earnings formula does not apply, so g and Y do not move it.`);
+  } else if (c.epsDamped) {
     li(`EPS: trailing earnings are ${fmtMoney(c.fundamentals.eps, c.currency)}, but analysts expect ${fmtMoney(c.fundamentals.forwardEps, c.currency)} next year – a windfall year shouldn't be capitalised forever, so we split the difference: ${fmtMoney(c.epsUsed, c.currency)}.`);
   } else if (c.fundamentals.eps != null) {
     li(`EPS: trailing twelve-month earnings per share, ${fmtMoney(c.fundamentals.eps, c.currency)}.`);
@@ -364,24 +382,34 @@ function buildPlayground(c) {
   return box;
 }
 
-const noEarnings = (c) => !(c.epsUsed > 0);
-const valueText = (c) => (c.intrinsic == null || noEarnings(c) ? 'n/a' : fmtMoney(c.intrinsic, c.currency));
+const noBasis = (c) => c.basis == null;
+const valueText = (c) => (c.intrinsic == null || noBasis(c) ? 'n/a' : fmtMoney(c.intrinsic, c.currency));
+// Why trailing EPS was not used, as the lead of a sentence pair.
+function basisReason(c) {
+  const e = c.fundamentals.eps;
+  return e == null ? 'No trailing EPS was found.' : `Trailing EPS is ${fmtMoney(e, c.currency)}.`;
+}
 function valueNote(c) {
   const p = el('p', 'verdict__note');
-  if (noEarnings(c)) {
-    p.textContent = c.fundamentals.eps == null
-      ? 'No earnings figure was found, so the Graham formula has nothing to work with.'
-      : `The Graham formula needs positive earnings. Trailing EPS is ${fmtMoney(c.fundamentals.eps, c.currency)}.`;
+  if (c.basis === 'forward') {
+    const e = c.fundamentals.eps;
+    p.textContent = e == null
+      ? `No trailing EPS was found, so this uses forward EPS of ${fmtMoney(c.epsUsed, c.currency)}.`
+      : `Trailing EPS is ${fmtMoney(e, c.currency)}, so this uses forward EPS of ${fmtMoney(c.epsUsed, c.currency)}.`;
+  } else if (c.basis === 'book') {
+    p.textContent = `Earnings are not positive and there is no forward estimate, so this uses book value per share, ${fmtMoney(c.intrinsic, c.currency)}, as an asset-based floor.`;
+  } else if (c.basis == null) {
+    p.textContent = 'No earnings, forward estimate or book value was found, so there is nothing to value it on.';
   } else p.hidden = true;
   return p;
 }
 
 function verdictStamp(disc, c) {
   const stamp = el('div', 'stamp');
-  if (c && noEarnings(c)) {
+  if (c && noBasis(c)) {
     stamp.classList.add('is-fair');
-    stamp.append('No Graham value');
-    stamp.appendChild(el('small', null, 'earnings are not positive'));
+    stamp.append('No value');
+    stamp.appendChild(el('small', null, 'nothing to value it on'));
     return stamp;
   }
   if (disc == null) {
@@ -452,19 +480,22 @@ function runBacktestUI() {
   }
   out.replaceChildren();
 
-  if (current.intrinsic == null || current.intrinsic <= 0) {
-    const note = el('p', 'notice notice--info',
-      'No intrinsic value, so the value-timing rule never triggers – only buy-and-hold is shown.');
-    out.appendChild(note);
-  }
+  const traded = bt.strategy.trades > 0;
+  const hasIV = current.intrinsic > 0;
+  const why = !hasIV
+    ? 'No intrinsic value, so the value-timing rule never triggers. Only buy-and-hold is shown.'
+    : !traded
+      ? `The rule never triggered: the price never fell ${(discountThreshold * 100).toFixed(0)}% below the value estimate, so the strategy stayed in cash and has no return to report.`
+      : null;
+  if (why) out.appendChild(el('p', 'notice notice--info', why));
 
   // stats grid
   const stats = el('div', 'bt-stats');
   const mk = (k, v) => { const s = el('div', 'bt-stat'); s.appendChild(el('div', 'bt-stat__k', k)); s.appendChild(el('div', 'bt-stat__v', v)); return s; };
   stats.append(
-    mk('Value strategy', fmtMoney(bt.strategy.finalValue, current.currency)),
-    mk('Strat. annualized', fmtPct(bt.strategy.cagr)),
-    mk('Strat. Sortino', fmtSortino(bt.strategy.sortino)),
+    mk('Value strategy', traded ? fmtMoney(bt.strategy.finalValue, current.currency) : '–'),
+    mk('Strat. annualized', traded ? fmtPct(bt.strategy.cagr) : '–'),
+    mk('Strat. Sortino', traded ? fmtSortino(bt.strategy.sortino) : '–'),
     mk('Buy & hold', fmtMoney(bt.hold.finalValue, current.currency)),
     mk('Hold annualized', fmtPct(bt.hold.cagr)),
     mk('Hold Sortino', fmtSortino(bt.hold.sortino)),
@@ -483,9 +514,11 @@ function runBacktestUI() {
 
   const beat = bt.strategy.finalValue > bt.hold.finalValue;
   const v = el('p', 'bt-verdict');
-  v.textContent = beat
-    ? `Over ${bt.years.toFixed(1)} years, timing the discount beat buy-and-hold – the exception, not the rule.`
-    : `Over ${bt.years.toFixed(1)} years, simply holding beat timing the discount. Just like the video found.`;
+  v.textContent = !traded
+    ? `Over ${bt.years.toFixed(1)} years the value rule made no trades, so there is nothing to compare with buy-and-hold.`
+    : beat
+      ? `Over ${bt.years.toFixed(1)} years, timing the discount beat buy-and-hold – the exception, not the rule.`
+      : `Over ${bt.years.toFixed(1)} years, simply holding beat timing the discount.`;
   out.appendChild(v);
 }
 
@@ -551,10 +584,8 @@ async function runScan() {
     const a = readAssumptions();
     const scored = [];
     for (const c of snap.list) {
-      if (c.eps == null || c.price == null) continue;
-      const g = estimateGrowth({ earningsGrowth: c.growth, revGrowth: c.revGrowth, eps: c.eps, forwardEps: c.forwardEps }).g;
-      const { eps } = conservativeEps(c.eps, c.forwardEps);
-      const iv = grahamValue(eps, g, a.aaaYield);
+      if (c.price == null) continue;
+      const { iv, g } = scoreRow(c, a.aaaYield);
       const d = discount(c.price, iv);
       if (d == null || iv <= 0) continue;
       scored.push({ ...c, iv, disc: d, g });
@@ -571,7 +602,7 @@ async function runScan() {
 function renderScan(out, rows, generated, total) {
   out.replaceChildren();
   const meta = el('p', 'scan__note',
-    `Top ${rows.length} of ${total} valuable names, most discounted first · snapshot ${generated || 'n/a'} · click a row to appraise live.`);
+    `Top ${rows.length} of ${total} valuable names, most discounted first · snapshot as of ${generated ? fmtStamp(Date.parse(generated)) : 'an unknown time'} · click a row to appraise.`);
   out.appendChild(meta);
 
   const wrap = el('div', 'scan-wrap');
@@ -595,6 +626,13 @@ function renderScan(out, rows, generated, total) {
     tb.appendChild(tr);
   }
   table.appendChild(tb); wrap.appendChild(table); out.appendChild(wrap);
+}
+
+// Same valuation basis as the appraisal: trailing EPS, else forward EPS, else book value.
+function scoreRow(c, aaaYield) {
+  const g = estimateGrowth({ earningsGrowth: c.growth, revGrowth: c.revGrowth, eps: c.eps, forwardEps: c.forwardEps }).g;
+  const basis = pickBasis({ eps: c.eps, forwardEps: c.forwardEps, bookValue: c.bookValue });
+  return { iv: basisValue(basis, g, aaaYield), g };
 }
 
 // ============================================================= history (localStorage)
@@ -639,12 +677,8 @@ async function buildTape() {
   if (!snap || !snap.list.length) { $('tape').hidden = true; return; }
   const a = { aaaYield: aaaLive?.yieldPct ?? 4.9 };
   const items = snap.list
-    .filter((c) => c.eps != null && c.price != null)
-    .map((c) => {
-      const g = estimateGrowth({ earningsGrowth: c.growth, revGrowth: c.revGrowth, eps: c.eps, forwardEps: c.forwardEps }).g;
-      const { eps } = conservativeEps(c.eps, c.forwardEps);
-      return { ...c, disc: discount(c.price, grahamValue(eps, g, a.aaaYield)) };
-    })
+    .filter((c) => c.price != null)
+    .map((c) => ({ ...c, disc: discount(c.price, scoreRow(c, a.aaaYield).iv) }))
     .filter((c) => c.disc != null)
     .sort((x, y) => y.disc - x.disc)
     .slice(0, 24);
@@ -731,6 +765,7 @@ function init() {
   $('btForm').addEventListener('submit', (e) => { e.preventDefault(); runBacktestUI(); });
   $('scanBtn').addEventListener('click', runScan);
   $('clearHistory').addEventListener('click', () => { localStorage.removeItem(HISTORY_KEY); renderHistory(); });
+  $('ticker').addEventListener('input', () => { const t = sanitizeTicker($('ticker').value); if (t) rememberTicker(t); });
   $('aaaYield').addEventListener('input', () => { $('aaaYield').dataset.userSet = '1'; });
 
   $('helpBtn').addEventListener('click', openGuide);
@@ -740,7 +775,14 @@ function init() {
 
   renderHistory();
   // live AAA yield first so the tape prices against the real Y, then the tape
-  initAAAYield().finally(buildTape);
+  const aaa = initAAAYield();
+  aaa.finally(buildTape);
+  // bring back the last symbol and its appraisal after a refresh
+  const last = lastTicker();
+  if (last) {
+    $('ticker').value = last;
+    aaa.finally(() => appraise(last));
+  }
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

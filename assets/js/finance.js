@@ -1,7 +1,7 @@
 // finance.js – pure valuation & backtest logic (no DOM, no network).
 // Works as an ES module in both the browser and Node (for tests).
 
-// Benjamin Graham's revised intrinsic-value formula (the one from the video):
+// Benjamin Graham's revised intrinsic-value formula :
 //   V = [ EPS * (8.5 + 2g) * 4.4 ] / Y
 //   EPS = trailing twelve-month earnings per share
 //   g   = expected annual growth rate, in PERCENT (e.g. 10 for 10%)
@@ -65,7 +65,7 @@ function periodReturns(series) {
   return out;
 }
 
-// Backtest the video's value-timing rule on a single ticker's price history.
+// Backtest a value-timing rule on a single ticker's price history.
 //   history: [{ date: 'YYYY-MM-DD', close: Number }, ...] (chronological)
 //   intrinsic: current Graham intrinsic value
 //   opts.startingBalance, opts.discountThreshold (buy when price <= IV*(1-thr))
@@ -77,7 +77,7 @@ function periodReturns(series) {
 //
 // Strategy: start in cash. Buy all-in when price sits at/below the time-scaled
 // buy level; sell back to cash once price recovers to the time-scaled intrinsic
-// value. Mirrors the video: "the algorithm sold them all when they recovered."
+// value.
 // Benchmark: buy-and-hold from the first month.
 export function runBacktest(history, intrinsic, opts = {}) {
   const startingBalance = opts.startingBalance > 0 ? opts.startingBalance : 10000;
@@ -179,4 +179,34 @@ export function conservativeEps(eps, forwardEps) {
     return { eps: (eps + forwardEps) / 2, damped: true };
   }
   return { eps, damped: false };
+}
+
+// Which per-share figure the Graham value is built on, in order of preference:
+//   1. trailing EPS when positive (damped if analysts expect a drop)
+//   2. forward EPS when positive
+//   3. book value per share, an asset-based floor
+// kind is null when none of them is usable.
+export function pickBasis({ eps, forwardEps, bookValue } = {}) {
+  if (isFinite(eps) && eps > 0) {
+    const d = conservativeEps(eps, forwardEps);
+    return { kind: 'trailing', value: d.eps, damped: d.damped };
+  }
+  if (isFinite(forwardEps) && forwardEps > 0) return { kind: 'forward', value: forwardEps, damped: false };
+  if (isFinite(bookValue) && bookValue > 0) return { kind: 'book', value: bookValue, damped: false };
+  return { kind: null, value: null, damped: false };
+}
+
+// Intrinsic value for a basis. Earnings bases run through the Graham formula;
+// book value is already a per-share asset value and is used as is.
+export function basisValue(basis, growthPct, aaaYieldPct) {
+  if (!basis || basis.kind == null) return null;
+  if (basis.kind === 'book') return basis.value;
+  return grahamValue(basis.value, growthPct, aaaYieldPct);
+}
+
+// Book value per share: the reported figure, else price / P-B when P/B is sane.
+export function bookPerShare({ bookValue, price, pb } = {}) {
+  if (isFinite(bookValue) && bookValue > 0) return bookValue;
+  if (isFinite(price) && isFinite(pb) && pb > 0.01) return price / pb;
+  return null;
 }

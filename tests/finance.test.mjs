@@ -2,7 +2,7 @@
 // Run:  node tests/finance.test.mjs
 import {
   grahamValue, discount, cagr, sortino, maxDrawdown, runBacktest, normalizeGrowth,
-  estimateGrowth, conservativeEps,
+  estimateGrowth, conservativeEps, pickBasis, basisValue, bookPerShare,
 } from '../assets/js/finance.js';
 
 let pass = 0, fail = 0;
@@ -85,7 +85,7 @@ ok('backtest too-short -> null', runBacktest([{ date: '2000-01-01', close: 100 }
 ok('backtest no intrinsic -> hold only, no trades', runBacktest(hist, 0).strategy.trades === 0);
 
 // Growth-scaling: a currently-cheap stock whose earnings grew should NOT
-// degenerate to buy-and-hold — the scaled intrinsic line makes it sell early.
+// degenerate to buy-and-hold, the scaled intrinsic line makes it sell early.
 const grower = [
   { date: '2005-01-01', close: 10 },
   { date: '2010-01-01', close: 40 },
@@ -98,6 +98,27 @@ const scaled = runBacktest(grower, 600, { growthPct: 25, discountThreshold: 0.3 
 ok('flat-IV cheap stock degenerates to hold', approx(flat.strategy.finalValue, flat.hold.finalValue, 1e-3));
 ok('growth-scaled IV diverges from hold', Math.abs(scaled.strategy.finalValue - scaled.hold.finalValue) > 1);
 ok('growth-scaled IV still trades', scaled.strategy.trades >= 1);
+
+// --- valuation basis fallback ---
+{
+  const trailing = pickBasis({ eps: 5, forwardEps: 8, bookValue: 20 });
+  ok('basis: positive trailing wins', trailing.kind === 'trailing' && trailing.value === 5);
+  const damped = pickBasis({ eps: 10, forwardEps: 6, bookValue: 20 });
+  ok('basis: trailing damped when forward is lower', damped.kind === 'trailing' && damped.damped && damped.value === 8);
+  const fwd = pickBasis({ eps: -44.2, forwardEps: 17.24, bookValue: 131.384 });
+  ok('basis: negative trailing uses forward', fwd.kind === 'forward' && fwd.value === 17.24);
+  const book = pickBasis({ eps: -1, forwardEps: -0.5, bookValue: 12 });
+  ok('basis: no positive earnings uses book', book.kind === 'book' && book.value === 12);
+  ok('basis: zero trailing falls through', pickBasis({ eps: 0, forwardEps: 2 }).kind === 'forward');
+  ok('basis: nothing usable is null', pickBasis({ eps: -1 }).kind === null && basisValue(pickBasis({}), 5, 5) === null);
+  // MSTR: forward EPS 17.24, g = 0, Y = 6.14  ->  17.24 * 8.5 * 4.4 / 6.14
+  const mstr = basisValue(fwd, 0, 6.14);
+  ok('basis: MSTR forward value', approx(mstr, 17.24 * 8.5 * 4.4 / 6.14, 1e-9) && Math.abs(mstr - 105.0) < 0.2);
+  ok('basis: book value is used as is', basisValue(book, 15, 5) === 12);
+  ok('bookPerShare prefers reported', bookPerShare({ bookValue: 131.384, price: 70.96, pb: 0.54 }) === 131.384);
+  ok('bookPerShare from price / pb', approx(bookPerShare({ price: 70, pb: 0.5 }), 140));
+  ok('bookPerShare ignores broken pb', bookPerShare({ price: 574, pb: 0.001 }) === null);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
