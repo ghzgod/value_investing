@@ -6,7 +6,7 @@
 // closes for the backtest. The S&P 500 file (data/sp500.json) still powers the
 // screener and is the fallback when the wider shards are unavailable.
 
-import { bookPerShare } from './finance.js';
+import { bookPerShare } from './finance.js?v=__BUILD__';
 
 // Only A–Z, dot and dash; 1–7 chars. Blocks anything that could poison a URL.
 export function sanitizeTicker(raw) {
@@ -21,7 +21,8 @@ async function fetchJson(url, timeout = 8000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const res = await fetch(url, { signal: ctrl.signal });
+    // no-cache: always revalidate, so a returning visitor gets the newest snapshot.
+    const res = await fetch(url, { signal: ctrl.signal, cache: 'no-cache' });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
@@ -123,7 +124,7 @@ export function loadSnapshot() {
   if (_snapshotPromise) return _snapshotPromise;
   // The workflow rebuilds the S&P 500 file from the fresh US snapshot; the
   // copy committed in the repo is the fallback.
-  const read = (url) => fetch(url).then((r) => (r.ok ? r.json() : Promise.reject(new Error('snapshot missing'))));
+  const read = (url) => fetch(url, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error('snapshot missing'))));
   _snapshotPromise = read('data/us/sp500.json')
     .catch(() => read('data/sp500.json'))
     .then((snap) => {

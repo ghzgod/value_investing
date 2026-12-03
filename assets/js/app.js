@@ -1,14 +1,24 @@
 // app.js – UI controller. Wires the DOM to the pure logic + data layer.
 import {
   grahamValue, discount, estimateGrowth, runBacktest, pickBasis, basisValue,
-} from './finance.js';
+} from './finance.js?v=__BUILD__';
 import {
   sanitizeTicker, lookupQuote, fetchHistory, fundamentalsFrom, loadSnapshot, fetchAAAYield,
-} from './data.js';
+} from './data.js?v=__BUILD__';
 
 const $ = (id) => document.getElementById(id);
 const HISTORY_KEY = 'vi.history.v1';
+// Stamped with the commit id at deploy time. When it changes, appraisals saved
+// by any older version are dropped so a returning visitor never sees stale results.
+const BUILD = '__BUILD__';
 const CACHE_KEY = 'vi.cache.v4';
+(function dropStaleCaches() {
+  try {
+    if (localStorage.getItem('vi.build') === BUILD) return;
+    for (const k of Object.keys(localStorage)) if (k.startsWith('vi.cache.')) localStorage.removeItem(k);
+    localStorage.setItem('vi.build', BUILD);
+  } catch (_) { /* storage unavailable */ }
+})();
 const LAST_KEY = 'vi.last.v1';
 const CACHE_TTL = 10 * 60 * 1000; // re-appraise after 10 minutes
 
