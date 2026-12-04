@@ -146,6 +146,7 @@ def quote_batch(syms):
             "m": q.get("marketCap"),
             "pe": num(q.get("trailingPE"), 2),
             "pb": num(q.get("priceToBook"), 3),
+            "b": num(q.get("bookValue"), 3),
             "x": q.get("fullExchangeName"),
             "t": q.get("regularMarketTime"),
         }
@@ -192,6 +193,33 @@ def aaa_yield():
     except Exception as e:
         log("AAA yield unavailable:", e)
     return None
+
+
+def sp500_file(data, generated, repo_list):
+    """Rebuild the S&P 500 screener file from the fresh snapshot.
+
+    Membership and names come from the committed list; prices and fundamentals
+    come from today's shards. A name missing from today's data keeps its old
+    record, so the file never loses a row.
+    """
+    out, fresh = [], 0
+    for old in repo_list:
+        d = data.get(old["ticker"].replace(".", "-"))
+        if not d or d.get("p") is None:
+            out.append(old)
+            continue
+        fresh += 1
+        rec = dict(old)
+        rec.update({"price": d["p"], "eps": d.get("e"), "forwardEps": d.get("f"),
+                    "marketCap": d.get("m"), "pe": d.get("pe"), "pb": d.get("pb"),
+                    "bookValue": d.get("b", old.get("bookValue"))})
+        if d.get("g") is not None:
+            rec["growth"] = d["g"]
+        if d.get("r") is not None:
+            rec["revGrowth"] = d["r"]
+        out.append(rec)
+    log("sp500 refreshed:", fresh, "of", len(out))
+    return {"generated": generated, "source": "scheduled snapshot", "count": len(out), "constituents": out}
 
 
 def write(path, obj):
@@ -260,6 +288,14 @@ def main():
         shards.setdefault(s[0] if s[0].isalpha() else "_", {})[s] = d
     for letter, t in shards.items():
         write(os.path.join(a.out, letter + ".json"), {"generated": generated, "t": t})
+
+    repo_sp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "sp500.json")
+    try:
+        with open(repo_sp) as f:
+            base = json.load(f)["constituents"]
+        write(os.path.join(a.out, "sp500.json"), sp500_file(data, generated, base))
+    except FileNotFoundError:
+        log("no data/sp500.json, skipping S&P 500 file")
 
     nh = 0
     for s, h in staged(history, by_cap, a.history_budget, "history"):

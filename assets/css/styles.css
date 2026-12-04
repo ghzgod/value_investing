@@ -4,7 +4,7 @@
   --paper-2:    oklch(93.5% 0.016 92);   /* slightly deeper panel */
   --ink:        oklch(23% 0.02 260);      /* blue-tinted near-black */
   --ink-soft:   oklch(42% 0.02 260);
-  --ink-faint:  oklch(58% 0.015 260);
+  --ink-faint:  oklch(48% 0.015 260);
   --rule:       oklch(23% 0.02 260 / 0.16);
   --value:      oklch(46% 0.11 150);      /* muted ledger green */
   --value-deep: oklch(38% 0.10 150);
@@ -57,20 +57,21 @@ em { font-style: italic; }
 
 /* ---------- Ticker tape ---------- */
 .tape {
+  --tape-bg: oklch(23% 0.02 260);
+  --tape-ink: oklch(95% 0.012 92);
   overflow: hidden; white-space: nowrap;
-  background: var(--ink); color: var(--paper);
-  border-bottom: 2px solid var(--ink);
+  background: var(--tape-bg); color: var(--tape-ink);
+  border-bottom: 2px solid var(--tape-bg);
   font-size: 0.8rem; letter-spacing: 0.02em;
 }
+/* night edition: a bar darker than the page, so it stays a dark band */
+html[data-theme="dark"] .tape { --tape-bg: oklch(13% 0.02 262); border-bottom-color: var(--rule); }
 .tape__track { display: inline-block; padding: 0.45rem 0; will-change: transform; animation: tape 60s linear infinite; }
 .tape:hover .tape__track { animation-play-state: paused; }
 .tape__item { padding: 0 1.4rem; font-variant-numeric: tabular-nums; }
 .tape__item b { font-weight: 700; letter-spacing: 0.06em; }
-.tape__item .up { color: oklch(78% 0.13 150); }
-.tape__item .down { color: oklch(72% 0.15 27); }
-/* dark theme flips the tape to a cream band, so the moves need dark greens and reds to read */
-html[data-theme="dark"] .tape__item .up { color: oklch(44% 0.12 150); }
-html[data-theme="dark"] .tape__item .down { color: oklch(47% 0.16 27); }
+.tape__item .up { color: oklch(80% 0.14 150); }
+.tape__item .down { color: oklch(78% 0.14 27); }
 @keyframes tape { from { transform: translateX(0); } to { transform: translateX(-50%); } }
 @media (prefers-reduced-motion: reduce) { .tape__track { animation: none; } }
 
@@ -120,12 +121,12 @@ section { margin-top: clamp(2.2rem, 5vw, 3.5rem); }
   flex: 1 1 12rem; min-width: 0;
   font-family: var(--f-display); font-weight: 600; font-size: clamp(1.6rem, 5vw, 2.4rem);
   letter-spacing: 0.04em; text-transform: uppercase;
-  padding: 0.5rem 0.8rem; color: var(--ink);
+  padding: 0.5rem 0; color: var(--ink);
   background: var(--paper); border: none; border-bottom: 3px solid var(--ink);
 }
 .search__input::placeholder { color: oklch(58% 0.015 260 / 0.5); }
-.search__input:focus { outline: none; background: var(--paper-2); }
-.search__hint { font-size: 0.82rem; color: var(--ink-faint); margin: 0.6rem 0 0; }
+.search__input:focus { outline: none; background: var(--paper-2); box-shadow: -0.5rem 0 0 var(--paper-2); }
+.search__hint { font-size: 0.82rem; color: var(--ink-soft); margin: 0.6rem 0 0; }
 
 /* ---------- Buttons ---------- */
 .btn {
@@ -193,7 +194,7 @@ input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
 .is-under { color: var(--value); }
 .is-over { color: var(--market); }
 .is-fair { color: var(--gold); }
-.src-note { font-size: 0.72rem; color: var(--ink-faint); margin-top: 0.9rem; }
+.src-note { font-size: 0.8125rem; color: var(--ink-soft); margin-top: 0.9rem; }
 .src-note code { font-family: var(--f-body); background: var(--paper); padding: 0; }
 
 /* manual-entry fallback */

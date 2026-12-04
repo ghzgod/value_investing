@@ -6,6 +6,8 @@
 // closes for the backtest. The S&P 500 file (data/sp500.json) still powers the
 // screener and is the fallback when the wider shards are unavailable.
 
+import { bookPerShare } from './finance.js';
+
 // Only A–Z, dot and dash; 1–7 chars. Blocks anything that could poison a URL.
 export function sanitizeTicker(raw) {
   const t = String(raw || '').trim().toUpperCase();
@@ -72,7 +74,7 @@ export async function fetchHistory(ticker) {
 }
 
 const EMPTY_FUND = { source: 'none', name: null, sector: null, eps: null, forwardEps: null,
-  earningsGrowth: null, growth: null, revGrowth: null, marketCap: null, pe: null, pb: null };
+  earningsGrowth: null, growth: null, revGrowth: null, marketCap: null, pe: null, pb: null, bookValue: null };
 
 // Fundamentals from a snapshot record; missing growth/sector is filled from the
 // S&P 500 file when that company is in it.
@@ -90,6 +92,7 @@ export function fundamentalsFrom(rec, sp) {
     marketCap: rec.m ?? null,
     pe: rec.pe ?? null,
     pb: rec.pb ?? null,
+    bookValue: bookPerShare({ bookValue: rec.b, price: rec.p, pb: rec.pb }) ?? sp?.bookValue ?? null,
   };
 }
 
@@ -118,8 +121,11 @@ export { fetchAAAYield as fetchAaaYield };
 let _snapshotPromise;
 export function loadSnapshot() {
   if (_snapshotPromise) return _snapshotPromise;
-  _snapshotPromise = fetch('data/sp500.json')
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error('snapshot missing'))))
+  // The workflow rebuilds the S&P 500 file from the fresh US snapshot; the
+  // copy committed in the repo is the fallback.
+  const read = (url) => fetch(url).then((r) => (r.ok ? r.json() : Promise.reject(new Error('snapshot missing'))));
+  _snapshotPromise = read('data/us/sp500.json')
+    .catch(() => read('data/sp500.json'))
     .then((snap) => {
       const list = snap.constituents || [];
       const byTicker = new Map(list.map((c) => [c.ticker, c]));
