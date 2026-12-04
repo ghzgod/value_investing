@@ -25,6 +25,12 @@ jobs:
             mkdir -p data/us
             git archive FETCH_HEAD | tar -x -C data/us
           fi
+      # Version every asset URL with the commit id so browsers never reuse old modules.
+      - name: Stamp asset versions
+        run: |
+          v="${GITHUB_SHA::8}"
+          sed -i "s/__BUILD__/$v/g" index.html assets/js/*.js
+          grep -c "$v" index.html assets/js/app.js assets/js/data.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
