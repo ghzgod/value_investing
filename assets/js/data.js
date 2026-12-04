@@ -1,17 +1,10 @@
-// data.js – network layer. GitHub Pages is static (no backend), so yfinance
-// (Python) can't run in the browser. We read Yahoo Finance's public JSON
-// endpoints – the same data yfinance wraps – through CORS proxies, plus a
-// locally generated snapshot (data/sp500.json, built with yfinance) for the
-// fundamentals the live browser path can't reach.
-//
-// Proxy reality (measured 2026-07-09, see project notes):
-//   • corsproxy.io + allorigins  – DNS-blackholed / connection-refused (dead)
-//   • codetabs                    – hangs the full timeout (unusable)
-//   • r.jina.ai                   – WORKS for the Yahoo chart JSON (reader proxy)
-//   • proxy.cors.sh               – WORKS for chart JSON *and* the FRED CSV
-// So we race jina + cors.sh for price/history and use cors.sh for the AAA yield.
-// Yahoo's quoteSummary (EPS/growth) is crumb-gated and returns empty/401 from a
-// browser no matter the proxy, so fundamentals come from the bundled snapshot.
+// data.js – data layer. GitHub Pages is static, and no public CORS relay for
+// Yahoo Finance works from a browser any more, so quotes and fundamentals are
+// built server-side by a scheduled workflow (scripts/build_snapshot.py) into
+// small static JSON shards: data/us/<first letter>.json holds every US-listed
+// common stock starting with that letter; data/us/h/<TICKER>.json holds monthly
+// closes for the backtest. The S&P 500 file (data/sp500.json) still powers the
+// screener and is the fallback when the wider shards are unavailable.
 
 // Only A–Z, dot and dash; 1–7 chars. Blocks anything that could poison a URL.
 export function sanitizeTicker(raw) {
@@ -19,167 +12,102 @@ export function sanitizeTicker(raw) {
   return /^[A-Z][A-Z.\-]{0,6}$/.test(t) ? t : null;
 }
 
-// Pull the first {...} JSON object out of a text body. jina's reader wraps the
-// response in a little markdown preamble; cors.sh returns the raw JSON. Both are
-// handled by slicing between the outermost braces.
-function extractJson(text) {
-  const a = text.indexOf('{');
-  const b = text.lastIndexOf('}');
-  if (a < 0 || b <= a) throw new Error('no JSON in response');
-  return JSON.parse(text.slice(a, b + 1));
-}
+// Share-class tickers are stored with a dash (BRK-B); accept BRK.B too.
+const keyOf = (ticker) => ticker.replace(/\./g, '-');
 
-async function fetchText(url, headers, timeout) {
+async function fetchJson(url, timeout = 8000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const res = await fetch(url, { headers, signal: ctrl.signal });
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (res.status === 404) return null;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.text();
+    return await res.json();
   } finally {
     clearTimeout(timer);
   }
 }
 
-// Fetch a Yahoo JSON endpoint through whichever working proxy answers first.
-// `x-return-format: text` tells jina to hand back the raw body instead of markdown.
-async function fetchYahooJson(yahooUrl, { timeout = 6500 } = {}) {
-  const attempts = [
-    fetchText(`https://r.jina.ai/${yahooUrl}`, { 'x-return-format': 'text' }, timeout).then(extractJson),
-    fetchText(`https://proxy.cors.sh/${yahooUrl}`, {}, timeout).then(extractJson),
-  ];
+const _shards = new Map();
+function loadShard(letter) {
+  if (!_shards.has(letter)) {
+    const p = fetchJson(`data/us/${letter}.json`).catch((err) => { _shards.delete(letter); throw err; });
+    _shards.set(letter, p);
+  }
+  return _shards.get(letter);
+}
+
+let _metaPromise;
+export function loadMeta() {
+  if (!_metaPromise) _metaPromise = fetchJson('data/us/meta.json').catch(() => null);
+  return _metaPromise;
+}
+
+// Look a ticker up in the workflow-built snapshot.
+// Resolves { rec, generated } (rec null when the ticker isn't listed) or
+// { rec: null, generated: null, unavailable: true } when the shard can't be read.
+export async function lookupQuote(ticker) {
   try {
-    return await Promise.any(attempts);
-  } catch (err) {
-    throw new Error('Live price feed is busy right now – try again in a moment.');
+    const shard = await loadShard(keyOf(ticker)[0]);
+    if (!shard) {
+      const m = await loadMeta();
+      return m ? { rec: null, generated: m.generated } : { rec: null, generated: null, unavailable: true };
+    }
+    const rec = shard.t?.[keyOf(ticker)] || null;
+    return { rec, generated: shard.generated };
+  } catch (_) {
+    return { rec: null, generated: null, unavailable: true };
   }
 }
 
-// Current price + monthly history for the backtest, from the chart endpoint.
-// This endpoint needs no auth crumb, so it is the reliable client-side path.
-export async function fetchChart(ticker, range = '20y', interval = '1mo') {
-  const url =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}` +
-    `?range=${range}&interval=${interval}`;
-  const data = await fetchYahooJson(url);
-  const result = data?.chart?.result?.[0];
-  if (!result) throw new Error('No price data for that ticker');
-  const meta = result.meta || {};
-  const stamps = result.timestamp || [];
-  const closes = result.indicators?.quote?.[0]?.close || [];
-  const history = [];
-  for (let i = 0; i < stamps.length; i++) {
-    const c = closes[i];
-    if (c == null) continue;
-    history.push({ date: new Date(stamps[i] * 1000).toISOString().slice(0, 10), close: c });
+// Monthly closes for the backtest, or [] when none were captured.
+export async function fetchHistory(ticker) {
+  try {
+    const h = await fetchJson(`data/us/h/${encodeURIComponent(keyOf(ticker))}.json`);
+    if (!h?.d || !h?.c) return [];
+    return h.d.map((date, i) => ({ date, close: h.c[i] }));
+  } catch (_) {
+    return [];
   }
-  return {
-    ticker,
-    price: meta.regularMarketPrice ?? (history.length ? history[history.length - 1].close : null),
-    currency: meta.currency || 'USD',
-    name: meta.longName || meta.shortName || null,
-    exchange: meta.fullExchangeName || meta.exchangeName || null,
-    history,
-  };
 }
 
-// Parse stockanalysis.com's human-formatted numbers: "4.36B" -> 4.36e9,
-// "17.49" -> 17.49, "n/a"/"-"/"" -> null.
-function saNum(v) {
-  if (v == null) return null;
-  const str = String(v).trim();
-  if (!str || str === 'n/a' || str === '-') return null;
-  const m = str.replace(/[$,%]/g, '').match(/^(-?[\d.]+)\s*([TBMK]?)/i);
-  if (!m) return null;
-  const mult = { T: 1e12, B: 1e9, M: 1e6, K: 1e3, '': 1 }[m[2].toUpperCase()];
-  const n = parseFloat(m[1]) * mult;
-  return isFinite(n) ? n : null;
-}
-
-// Live fundamentals for ANY US ticker from stockanalysis.com. Their API sends
-// `access-control-allow-origin: *`, so we hit it directly (fast, no relay), then
-// fall back to the jina reader if that's blocked. Returns null on miss.
 const EMPTY_FUND = { source: 'none', name: null, sector: null, eps: null, forwardEps: null,
   earningsGrowth: null, growth: null, revGrowth: null, marketCap: null, pe: null, pb: null };
-async function fetchLiveFundamentals(ticker) {
-  const path = `stockanalysis.com/api/symbol/s/${encodeURIComponent(ticker)}/overview`;
-  let json = null;
-  try {
-    json = JSON.parse(await fetchText(`https://${path}`, {}, 6000));
-  } catch (_) {
-    try { json = extractJson(await fetchText(`https://r.jina.ai/https://${path}`, { 'x-return-format': 'text' }, 7000)); }
-    catch (__) { return null; }
-  }
-  const d = json && json.data;
-  if (!d) return null;
-  const eps = saNum(d.eps);
-  const pe = saNum(d.peRatio);
-  const fwdPE = saNum(d.forwardPE);
-  const mktCap = saNum(d.marketCap);
-  const shares = saNum(d.sharesOut);
-  // Derive a forward EPS (for growth estimation) when a forward P/E is quoted:
-  // price = marketCap / sharesOut, forwardEps = price / forwardPE.
-  let forwardEps = null;
-  if (fwdPE && fwdPE > 0 && mktCap && shares && shares > 0) {
-    forwardEps = (mktCap / shares) / fwdPE;
-  }
-  if (eps == null && mktCap == null) return null; // nothing usable
+
+// Fundamentals from a snapshot record; missing growth/sector is filled from the
+// S&P 500 file when that company is in it.
+export function fundamentalsFrom(rec, sp) {
+  if (!rec) return { ...EMPTY_FUND };
   return {
-    source: 'live',
-    name: d.name || null, sector: null,
-    eps, forwardEps,
-    earningsGrowth: null, growth: null, revGrowth: null,
-    marketCap: mktCap, pe, pb: null,
+    source: 'snapshot',
+    name: rec.n ?? sp?.name ?? null,
+    sector: rec.s ?? sp?.sector ?? null,
+    eps: rec.e ?? null,
+    forwardEps: rec.f ?? null,
+    earningsGrowth: rec.g ?? sp?.growth ?? null,
+    growth: rec.g ?? sp?.growth ?? null,
+    revGrowth: rec.r ?? sp?.revGrowth ?? null,
+    marketCap: rec.m ?? null,
+    pe: rec.pe ?? null,
+    pb: rec.pb ?? null,
   };
 }
 
-// Fundamentals (EPS, growth, sector, market cap). S&P 500 names come from the
-// bundled snapshot instantly; any other ticker is fetched live from
-// stockanalysis.com. Never rejects – the UI falls back to manual entry on a miss.
-export async function fetchFundamentals(ticker, snapshot) {
-  const s = snapshot?.byTicker?.get(ticker);
-  if (s) {
-    return {
-      source: 'snapshot',
-      name: s.name, sector: s.sector, eps: s.eps,
-      forwardEps: s.forwardEps ?? null,
-      // `earningsGrowth` is the key estimateGrowth() reads (yfinance's quarterly
-      // YoY earnings change); the snapshot stores it as `growth`.
-      earningsGrowth: s.growth, growth: s.growth,
-      revGrowth: s.revGrowth ?? null,
-      marketCap: s.marketCap, pe: s.pe, pb: s.pb,
-    };
-  }
-  try {
-    const live = await fetchLiveFundamentals(ticker);
-    if (live) return live;
-  } catch (_) { /* fall through to none */ }
-  return { ...EMPTY_FUND };
-}
-
-// Live Moody's Seasoned Aaa corporate-bond yield (FRED series DAAA) – the real
-// "Y" in Graham's formula, so it isn't a hand-typed assumption. cors.sh is the
-// only proxy that fetches the FRED CSV; we cache the result and fall back to the
-// last-known value if the feed is unavailable.
-// Returns { yieldPct, asOf, source } – `asOf` is the FRED observation date on a
-// live read, or null when we fall back. The UI keys off these field names.
-const AAA_FALLBACK = 5.7; // Moody's Aaa, ~mid-2026
+// Moody's Seasoned Aaa corporate-bond yield (FRED series DAAA), the real "Y" in
+// Graham's formula. The workflow reads it from FRED and stores it in
+// data/us/meta.json; a static value stands in if that file is unavailable.
+// Returns { yieldPct, asOf, source } – `asOf` is the FRED observation date, or
+// null on fallback. The UI keys off these field names.
+const AAA_FALLBACK = 5.7;
 let _aaaPromise;
 export function fetchAAAYield() {
   if (_aaaPromise) return _aaaPromise;
-  const url = 'https://proxy.cors.sh/https://fred.stlouisfed.org/graph/fredgraph.csv?id=DAAA';
-  _aaaPromise = fetchText(url, {}, 6000)
-    .then((txt) => {
-      // rows look like "2026-07-08,5.69"; the series uses "." for missing days.
-      const rows = txt.match(/\d{4}-\d\d-\d\d,[\d.]+/g) || [];
-      for (let i = rows.length - 1; i >= 0; i--) {
-        const [date, val] = rows[i].split(',');
-        const y = parseFloat(val);
-        if (isFinite(y) && y > 0) return { yieldPct: y, asOf: date, source: 'live' };
-      }
-      throw new Error('no usable AAA row');
-    })
-    .catch(() => ({ yieldPct: AAA_FALLBACK, asOf: null, source: 'fallback' }));
+  _aaaPromise = loadMeta().then((m) => {
+    const y = m?.aaa?.yieldPct;
+    return isFinite(y) && y > 0
+      ? { yieldPct: y, asOf: m.aaa.asOf, source: 'live' }
+      : { yieldPct: AAA_FALLBACK, asOf: null, source: 'fallback' };
+  });
   return _aaaPromise;
 }
 

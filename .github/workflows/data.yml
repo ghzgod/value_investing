@@ -1,0 +1,50 @@
+name: Build market snapshot
+on:
+  schedule:
+    # Weekdays, UTC: mid-morning and mid-afternoon US trading, just after the
+    # close (covers both EST and EDT), and late evening for settled figures.
+    - cron: '45 14 * * 1-5'
+    - cron: '30 17 * * 1-5'
+    - cron: '30 20 * * 1-5'
+    - cron: '30 22 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: market-snapshot
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build snapshot
+        run: python3 scripts/build_snapshot.py --out data/us
+      - name: Report size
+        run: |
+          cat data/us/meta.json; echo
+          du -sh data/us
+          tar -czf "$RUNNER_TEMP/shards.tgz" -C data/us --exclude=h --exclude=meta.json .
+          ls -l "$RUNNER_TEMP/shards.tgz"
+      # The data lives on its own single-commit branch, so main history stays small.
+      - name: Publish to data-snapshot branch
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pub="$RUNNER_TEMP/pub"
+          mkdir -p "$pub"
+          cp -R data/us/. "$pub/"
+          cd "$pub"
+          git init -q -b data-snapshot
+          git config user.name ghzgod
+          git config user.email 14353381+ghzgod@users.noreply.github.com
+          git add -A
+          git commit -q -m "Market snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data-snapshot
+      # Pushes made with the workflow token do not start other workflows, so ask for the deploy directly.
+      - name: Redeploy the site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main
