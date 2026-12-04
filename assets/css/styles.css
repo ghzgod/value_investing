@@ -125,7 +125,8 @@ section { margin-top: clamp(2.2rem, 5vw, 3.5rem); }
   background: var(--paper); border: none; border-bottom: 3px solid var(--ink);
 }
 .search__input::placeholder { color: oklch(58% 0.015 260 / 0.5); }
-.search__input:focus { outline: none; background: var(--paper-2); box-shadow: -0.5rem 0 0 var(--paper-2); }
+/* focus shows on the underline, so nothing spills past the column edge the text and hint line up on */
+.search__input:focus { outline: none; border-bottom-color: var(--gold); }
 .search__hint { font-size: 0.82rem; color: var(--ink-soft); margin: 0.6rem 0 0; }
 
 /* ---------- Buttons ---------- */

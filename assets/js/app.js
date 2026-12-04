@@ -20,6 +20,8 @@ const CACHE_KEY = 'vi.cache.v4';
   } catch (_) { /* storage unavailable */ }
 })();
 const LAST_KEY = 'vi.last.v1';
+// the coins people most often type in place of a stock symbol
+const CRYPTO = new Set(['BTC', 'ETH', 'DOGE', 'SOL', 'XRP', 'ADA', 'LTC', 'SHIB', 'BNB', 'USDT', 'USDC', 'AVAX', 'DOT', 'MATIC', 'TRX', 'XLM', 'PEPE', 'BCH', 'TON', 'SUI']);
 const CACHE_TTL = 10 * 60 * 1000; // re-appraise after 10 minutes
 
 // ---- appraisal cache (full result incl. history, so ledger clicks are instant)
@@ -150,7 +152,9 @@ async function appraise(rawTicker, { force = false } = {}) {
     } else if (unavailable) {
       throw new Error('The price snapshot couldn’t be loaded. Check your connection and try again in a minute.');
     } else {
-      throw new Error(`${ticker} isn’t in the list of US-listed common stocks (data from ${fmtStamp(Date.parse(generated))}). Check the spelling, or try the share-class form such as BRK.B. ETFs, funds, warrants and non-US listings aren’t covered.`);
+      // only reached when no stock has this symbol, so a real company that shares a coin's letters still appraises
+      if (CRYPTO.has(ticker)) throw new Error(`${ticker} is a cryptocurrency. The Graham formula values a company from its earnings and growth, and a coin has neither, so it can’t be appraised here. Try a US-listed stock such as AAPL or KO.`);
+      throw new Error(`${ticker} isn’t a US-listed common stock. Check the spelling, or use the share-class form such as BRK.B. ETFs, funds, warrants, crypto and non-US listings aren’t covered. Stock list as of ${fmtStamp(Date.parse(generated))}.`);
     }
 
     const a = readAssumptions();
