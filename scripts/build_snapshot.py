@@ -4,7 +4,9 @@
 Stdlib only, no keys. Output (default data/us/):
   <A-Z>.json     shard per first letter: {"generated", "t": {SYM: {...}}}
   h/<SYM>.json   20y monthly closes for the backtest (best effort, time boxed)
-  meta.json      {"generated", "count", "aaa": {"yieldPct", "asOf"}}
+  crypto.json    {"generated", "t": {COIN: {n, p, m, cs, lo, hi, ch, t}}} for COINS
+  c/<COIN>.json  max-range monthly closes for each coin: {"d": [...], "c": [...]}
+  meta.json      {"generated", "count", "crypto", "aaa": {"yieldPct", "asOf"}}
 
 Symbols come from nasdaqtrader.com. Prices and fundamentals come from Yahoo's
 batch quote endpoint (cookie + crumb handshake) and its quoteSummary endpoint
@@ -24,6 +26,13 @@ NOT_COMMON = re.compile(r"warrant|\bright|\bunit|preferred|\bnotes?\b|debenture|
                         r"when issued|contingent value|acquisition corp.*(unit|warrant|right)", re.I)
 COMMON = re.compile(r"common stock|ordinary shares?|common shares?|class [a-z]\b|american depositary|"
                     r"depositary shares|capital stock|shares of beneficial interest|\badr\b", re.I)
+
+# Major coins offered next to the stocks. The browser reads coverage from crypto.json.
+COINS = ["BTC", "ETH", "XRP", "BNB", "SOL", "DOGE", "ADA", "TRX", "LINK", "AVAX", "XLM", "SUI",
+         "BCH", "HBAR", "LTC", "DOT", "SHIB", "TON", "PEPE", "UNI"]
+# Yahoo files a few coins under a numbered symbol because the bare ticker is taken by another coin.
+YSYM = {"SUI": "SUI20947-USD", "UNI": "UNI7083-USD", "PEPE": "PEPE24478-USD"}
+ysym = lambda c: YSYM.get(c, c + "-USD")
 
 jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
@@ -156,6 +165,39 @@ def quote_batch(syms):
     return out
 
 
+def sig(v, n=6):
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v or abs(v) == float("inf"):
+        return None
+    return float(f"{v:.{n}g}")
+
+
+def crypto_quotes():
+    back = {ysym(c): c for c in COINS}
+    syms = list(back)
+    url = ("https://query1.finance.yahoo.com/v7/finance/quote?symbols=" +
+           urllib.parse.quote(",".join(syms)) + "&crumb=" + urllib.parse.quote(crumb))
+    res = json.loads(ycurl(url))["quoteResponse"]["result"]
+    out = {}
+    for q in res:
+        if q.get("quoteType") != "CRYPTOCURRENCY" or q.get("regularMarketPrice") is None:
+            continue
+        name = q.get("shortName") or q.get("longName") or ""
+        if name.endswith(" USD"):
+            name = name[:-4]
+        rec = {"n": name or None,
+               "p": sig(q["regularMarketPrice"]),
+               "m": q.get("marketCap"),
+               "cs": q.get("circulatingSupply"),
+               "lo": sig(q.get("fiftyTwoWeekLow")),
+               "hi": sig(q.get("fiftyTwoWeekHigh")),
+               "ch": num(q.get("regularMarketChangePercent"), 2),
+               "t": q.get("regularMarketTime")}
+        coin = back.get(q["symbol"])
+        if coin:
+            out[coin] = {k: v for k, v in rec.items() if v is not None}
+    return out
+
+
 FAILS = {"growth": 0}
 
 
@@ -191,17 +233,17 @@ def growth(sym):
                  "s": (r.get("assetProfile") or {}).get("sector")}
 
 
-def history(sym):
-    url = ("https://query1.finance.yahoo.com/v8/finance/chart/" + urllib.parse.quote(sym) +
-           "?range=20y&interval=1mo")
+def history(sym, rng="20y", rnd=lambda c: round(c, 2), ysym=None):
+    url = ("https://query1.finance.yahoo.com/v8/finance/chart/" + urllib.parse.quote(ysym or sym) +
+           "?range=" + rng + "&interval=1mo")
     try:
         r = json.loads(ycurl(url, retries=2, timeout=20))["chart"]["result"][0]
     except Exception:
         return sym, None
     ts = r.get("timestamp") or []
     cl = (r.get("indicators", {}).get("quote") or [{}])[0].get("close") or []
-    pts = [(datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d"), round(c, 2))
-           for t, c in zip(ts, cl) if c is not None]
+    pts = [(datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d"), rnd(c))
+           for t, c in zip(ts, cl) if c is not None and c > 0]
     return sym, ([[d, c] for d, c in pts] if len(pts) >= 2 else None)
 
 
@@ -323,12 +365,26 @@ def main():
     except FileNotFoundError:
         log("no data/sp500.json, skipping S&P 500 file")
 
+    ncrypto = 0
+    try:
+        coins = crypto_quotes()
+        write(os.path.join(a.out, "crypto.json"), {"generated": generated, "t": coins})
+        ncrypto = len(coins)
+        for c in sorted(coins):
+            _, h = history(c, "max", lambda v: sig(v, 6), ysym(c))
+            if h:
+                write(os.path.join(a.out, "c", c + ".json"), {"d": [d for d, _ in h], "c": [v for _, v in h]})
+            time.sleep(0.3)
+        log("crypto:", ncrypto)
+    except Exception as e:
+        log("crypto step failed:", e)
+
     nh = 0
     for s, h in staged(history, by_cap, a.history_budget, "history"):
         if h:
             write(os.path.join(a.out, "h", s + ".json"), {"d": [d for d, _ in h], "c": [c for _, c in h]})
             nh += 1
-    meta = {"generated": generated, "count": len(data), "history": nh, "aaa": aaa_yield()}
+    meta = {"generated": generated, "count": len(data), "history": nh, "crypto": ncrypto, "aaa": aaa_yield()}
     write(os.path.join(a.out, "meta.json"), meta)
     log("wrote", meta)
 

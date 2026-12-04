@@ -3,7 +3,7 @@ import {
   grahamValue, discount, estimateGrowth, runBacktest, pickBasis, basisValue,
 } from './finance.js?v=__BUILD__';
 import {
-  sanitizeTicker, lookupQuote, fetchHistory, fundamentalsFrom, loadSnapshot, fetchAAAYield,
+  sanitizeTicker, lookupQuote, fetchHistory, lookupCrypto, fetchCryptoHistory, fundamentalsFrom, loadSnapshot, fetchAAAYield,
 } from './data.js?v=__BUILD__';
 
 const $ = (id) => document.getElementById(id);
@@ -20,8 +20,6 @@ const CACHE_KEY = 'vi.cache.v4';
   } catch (_) { /* storage unavailable */ }
 })();
 const LAST_KEY = 'vi.last.v1';
-// the coins people most often type in place of a stock symbol
-const CRYPTO = new Set(['BTC', 'ETH', 'DOGE', 'SOL', 'XRP', 'ADA', 'LTC', 'SHIB', 'BNB', 'USDT', 'USDC', 'AVAX', 'DOT', 'MATIC', 'TRX', 'XLM', 'PEPE', 'BCH', 'TON', 'SUI']);
 const CACHE_TTL = 10 * 60 * 1000; // re-appraise after 10 minutes
 
 // ---- appraisal cache (full result incl. history, so ledger clicks are instant)
@@ -51,6 +49,13 @@ const fmtMoney = (n, cur = 'USD') =>
   n == null || !isFinite(n)
     ? '–'
     : new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, maximumFractionDigits: 2 }).format(n);
+// Coins can trade far below a dollar: keep four significant digits there.
+const fmtPrice = (n, cur = 'USD') =>
+  n == null || !isFinite(n) ? '–'
+    : Math.abs(n) >= 1 ? fmtMoney(n, cur)
+      : new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, maximumSignificantDigits: 4 }).format(n);
+const fmtCount = (n) => n == null || !isFinite(n) ? '–'
+  : new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 const fmtPct = (f, d = 1) => (f == null || !isFinite(f) ? '–' : `${(f * 100).toFixed(d)}%`);
 const fmtBig = (n) => {
   if (n == null || !isFinite(n)) return '–';
@@ -103,14 +108,20 @@ function revalue(c) {
 
 function showResult(c, { cachedAt = null } = {}) {
   current = c;
-  renderResult(c, { cachedAt });
+  if (c.kind === 'crypto') renderCrypto(c, { cachedAt });
+  else renderResult(c, { cachedAt });
   const canBacktest = Array.isArray(c.history) && c.history.length >= 2;
   $('backtest').hidden = !canBacktest;
   $('btOutput').replaceChildren();
 }
 
 async function appraise(rawTicker, { force = false } = {}) {
-  const ticker = sanitizeTicker(rawTicker);
+  let raw = String(rawTicker || '').trim().toUpperCase();
+  let forceCoin = false;
+  if (raw.endsWith('-USD')) { raw = raw.slice(0, -4); forceCoin = true; }
+  const ticker = sanitizeTicker(raw);
+  // A coin asked for by its -USD form keeps its own cache slot, so LINK-USD never shadows the LINK stock.
+  const key = forceCoin && ticker ? `${ticker}-USD` : ticker;
   const result = $('result');
   result.hidden = false;
   $('backtest').hidden = true;
@@ -121,8 +132,8 @@ async function appraise(rawTicker, { force = false } = {}) {
 
   // Fresh cache hit (≤10 min) renders instantly – no refetch, no spinner.
   if (!force) {
-    const hit = cacheGet(ticker);
-    if (hit) { showResult(hit.data, { cachedAt: hit.ts }); saveHistory(hit.data); rememberTicker(ticker); return; }
+    const hit = cacheGet(key);
+    if (hit) { showResult(hit.data, { cachedAt: hit.ts }); saveHistory(hit.data); rememberTicker(key); return; }
   }
 
   const status = loadingRow(`Appraising ${ticker}…`);
@@ -131,14 +142,41 @@ async function appraise(rawTicker, { force = false } = {}) {
 
   try {
     const snapshot = await loadSnapshot();
-    const sp = snapshot?.byTicker?.get(ticker.replace(/\./g, '-'));
+    const sp = forceCoin ? null : snapshot?.byTicker?.get(ticker.replace(/\./g, '-'));
     // The Action-built snapshot covers every US-listed common stock. Monthly
     // history for the backtest is fetched in parallel; it is optional.
-    const [{ rec, generated, unavailable }, history] = await Promise.all([
-      lookupQuote(ticker),
-      fetchHistory(ticker),
-    ]);
+    const none = { rec: null, generated: null };
+    const [{ rec, generated, unavailable }, history] = forceCoin
+      ? [none, []]
+      : await Promise.all([lookupQuote(ticker), fetchHistory(ticker)]);
     let fund, chart, asOf;
+    if (forceCoin || (!(rec && rec.p != null) && !(sp && sp.price != null) && !unavailable)) {
+      // No stock has this symbol (or the reader asked for the coin): try the coins.
+      const [coin, coinHistory] = await Promise.all([lookupCrypto(ticker), fetchCryptoHistory(ticker)]);
+      if (coin.rec && coin.rec.p != null) {
+        const r = coin.rec;
+        const c = {
+          kind: 'crypto', ticker, name: r.n || ticker, price: r.p, currency: 'USD',
+          marketCap: r.m ?? null, supply: r.cs ?? null, low52: r.lo ?? null, high52: r.hi ?? null,
+          change24h: r.ch ?? null, history: coinHistory,
+          asOf: r.t ? r.t * 1000 : Date.parse(coin.generated),
+          intrinsic: null, discount: null, growthUsed: 0,
+        };
+        showResult(c);
+        cacheSet(key, c);
+        saveHistory(c);
+        rememberTicker(key);
+        return;
+      }
+      const stamp = fmtStamp(Date.parse(generated || coin.generated));
+      if (forceCoin) {
+        throw new Error(coin.unavailable
+          ? 'The coin snapshot couldn’t be loaded. Check your connection and try again in a minute.'
+          : `${ticker} isn’t one of the ${coin.count} major coins covered. Data as of ${stamp}.`);
+      }
+      const coinClause = coin.unavailable ? '' : ` or one of the ${coin.count} major coins covered`;
+      throw new Error(`${ticker} isn’t a US-listed common stock${coinClause}. Check the spelling, or use the share-class form such as BRK.B. ETFs, funds, warrants and non-US listings aren’t covered. Data as of ${stamp}.`);
+    }
     if (rec && rec.p != null) {
       fund = fundamentalsFrom(rec, sp);
       chart = { price: rec.p, currency: 'USD', name: rec.n, exchange: rec.x || null, history };
@@ -149,12 +187,8 @@ async function appraise(rawTicker, { force = false } = {}) {
         r: sp.revGrowth, m: sp.marketCap, pe: sp.pe, pb: sp.pb, b: sp.bookValue, p: sp.price }, sp);
       chart = { price: sp.price, currency: 'USD', name: sp.name, exchange: null, history };
       asOf = Date.parse(snapshot.generated);
-    } else if (unavailable) {
-      throw new Error('The price snapshot couldn’t be loaded. Check your connection and try again in a minute.');
     } else {
-      // only reached when no stock has this symbol, so a real company that shares a coin's letters still appraises
-      if (CRYPTO.has(ticker)) throw new Error(`${ticker} is a cryptocurrency. The Graham formula values a company from its earnings and growth, and a coin has neither, so it can’t be appraised here. Try a US-listed stock such as AAPL or KO.`);
-      throw new Error(`${ticker} isn’t a US-listed common stock. Check the spelling, or use the share-class form such as BRK.B. ETFs, funds, warrants, crypto and non-US listings aren’t covered. Stock list as of ${fmtStamp(Date.parse(generated))}.`);
+      throw new Error('The price snapshot couldn’t be loaded. Check your connection and try again in a minute.');
     }
 
     const a = readAssumptions();
@@ -190,21 +224,78 @@ async function appraise(rawTicker, { force = false } = {}) {
   }
 }
 
+// Instant ledger recalls say when the numbers are from.
+function appendCachedBanner(result, c, cachedAt) {
+  if (!cachedAt) return;
+  const mins = Math.max(1, Math.round((Date.now() - cachedAt) / 60000));
+  const note = el('p', 'cached-note');
+  note.append(`Showing your appraisal from ${mins} minute${mins === 1 ? '' : 's'} ago. `);
+  const re = el('button', 'linklike', 'Re-appraise now');
+  re.type = 'button';
+  re.addEventListener('click', () => appraise(c.kind === 'crypto' ? `${c.ticker}-USD` : c.ticker, { force: true }));
+  note.appendChild(re);
+  result.appendChild(note);
+}
+
+function renderCrypto(c, { cachedAt = null } = {}) {
+  const result = $('result');
+  result.replaceChildren();
+  appendCachedBanner(result, c, cachedAt);
+
+  const left = el('div', 'company');
+  left.appendChild(el('p', 'company__eyebrow', `${c.ticker} · Crypto`));
+  left.appendChild(el('h2', 'company__name', c.name));
+  left.appendChild(el('p', 'company__meta', 'Cryptocurrency'));
+  const ch = c.change24h;
+  const table = el('table', 'ledger');
+  const rows = [
+    ['Market price', fmtPrice(c.price, c.currency)],
+    ['24-hour change', ch == null || !isFinite(ch) ? '–' : `${ch >= 0 ? '+' : '-'}${Math.abs(ch).toFixed(2)}%`],
+    ['Market cap', fmtBig(c.marketCap)],
+    ['Coins in circulation', fmtCount(c.supply)],
+    ['52-week low', fmtPrice(c.low52, c.currency)],
+    ['52-week high', fmtPrice(c.high52, c.currency)],
+  ];
+  for (const [k, v] of rows) {
+    const tr = el('tr');
+    tr.appendChild(el('th', null, k));
+    tr.appendChild(el('td', null, v));
+    table.appendChild(tr);
+  }
+  left.appendChild(table);
+  left.appendChild(el('p', 'src-note',
+    `Price as of ${fmtStamp(c.asOf)}` + (c.history?.length ? '.' : '; no price history captured.')));
+
+  const right = el('div', 'verdict');
+  const priceRow = el('div', 'verdict__row');
+  priceRow.appendChild(el('span', 'verdict__label', 'Market says'));
+  priceRow.appendChild(el('span', 'verdict__num verdict__price', fmtPrice(c.price, c.currency)));
+  right.appendChild(priceRow);
+  if (c.asOf) right.appendChild(el('p', 'verdict__asof', `as of ${fmtStamp(c.asOf)}`));
+  right.appendChild(el('hr', 'verdict__divider'));
+  const valRow = el('div', 'verdict__row');
+  valRow.appendChild(el('span', 'verdict__label', 'Graham says'));
+  valRow.appendChild(el('span', 'verdict__num verdict__value', 'No value'));
+  right.appendChild(valRow);
+  right.appendChild(el('p', 'verdict__note',
+    'A coin pays no earnings or dividends and owns no assets, so Graham’s formula has nothing to work with. Its price is whatever the next buyer will pay.'));
+  const stamp = el('div', 'stamp is-fair', 'Speculation');
+  stamp.appendChild(el('small', null, 'Graham’s word for it'));
+  right.appendChild(stamp);
+  result.append(left, right);
+
+  const card = el('div', 'formula');
+  card.appendChild(el('h3', 'formula__title', 'Investment or speculation'));
+  card.appendChild(el('p', null, 'An investment operation is one which, upon thorough analysis, promises safety of principal and an adequate return. Operations not meeting these requirements are speculative.'));
+  card.appendChild(el('p', null, 'The backtest below shows what simply holding it would have done, drawdowns included.'));
+  result.appendChild(card);
+}
+
 function renderResult(c, { cachedAt = null } = {}) {
   const result = $('result');
   result.replaceChildren();
 
-  // cached banner – instant ledger recalls say when the numbers are from
-  if (cachedAt) {
-    const mins = Math.max(1, Math.round((Date.now() - cachedAt) / 60000));
-    const note = el('p', 'cached-note');
-    note.append(`Showing your appraisal from ${mins} minute${mins === 1 ? '' : 's'} ago. `);
-    const re = el('button', 'linklike', 'Re-appraise now');
-    re.type = 'button';
-    re.addEventListener('click', () => appraise(c.ticker, { force: true }));
-    note.appendChild(re);
-    result.appendChild(note);
-  }
+  appendCachedBanner(result, c, cachedAt);
 
   // --- left: identity + ledger ---
   const left = el('div', 'company');
@@ -528,7 +619,9 @@ function runBacktestUI() {
 
   const beat = bt.strategy.finalValue > bt.hold.finalValue;
   const v = el('p', 'bt-verdict');
-  v.textContent = !traded
+  v.textContent = !traded && !hasIV
+    ? `Over ${bt.years.toFixed(1)} years, buying and holding grew ${fmtMoney(startingBalance, current.currency)} to ${fmtMoney(bt.hold.finalValue, current.currency)}.`
+    : !traded
     ? `Over ${bt.years.toFixed(1)} years the value rule made no trades, so there is nothing to compare with buy-and-hold.`
     : beat
       ? `Over ${bt.years.toFixed(1)} years, timing the discount beat buy-and-hold – the exception, not the rule.`
@@ -658,7 +751,7 @@ function saveHistory(c) {
   const store = loadHistoryStore().filter((h) => h.ticker !== c.ticker);
   store.unshift({
     ticker: c.ticker, name: c.name, price: c.price, currency: c.currency,
-    intrinsic: c.intrinsic, discount: c.discount, ts: Date.now(),
+    kind: c.kind || 'stock', intrinsic: c.intrinsic, discount: c.discount, ts: Date.now(),
   });
   localStorage.setItem(HISTORY_KEY, JSON.stringify(store.slice(0, 30)));
   renderHistory();
@@ -679,7 +772,7 @@ function renderHistory() {
       d.style.color = h.discount >= 0.1 ? 'var(--value)' : h.discount <= -0.1 ? 'var(--market)' : 'var(--gold)'; }
     li.appendChild(d);
     li.appendChild(el('span', 'history__date', new Date(h.ts).toLocaleDateString()));
-    li.addEventListener('click', () => { $('ticker').value = h.ticker; appraise(h.ticker); document.querySelector('.search').scrollIntoView({ behavior: 'smooth' }); });
+    li.addEventListener('click', () => { const q = h.kind === 'crypto' ? `${h.ticker}-USD` : h.ticker; $('ticker').value = q; appraise(q); document.querySelector('.search').scrollIntoView({ behavior: 'smooth' }); });
     list.appendChild(li);
   }
 }
