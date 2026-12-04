@@ -10,7 +10,7 @@ Symbols come from nasdaqtrader.com. Prices and fundamentals come from Yahoo's
 batch quote endpoint (cookie + crumb handshake) and its quoteSummary endpoint
 for growth rates.
 """
-import argparse, csv, http.cookiejar, io, json, os, re, subprocess, sys, tempfile, time
+import argparse, threading, csv, http.cookiejar, io, json, os, re, subprocess, sys, tempfile, time
 import urllib.request, urllib.error, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -57,10 +57,13 @@ def get(url, headers=None, retries=3, timeout=30):
 COOKIES = os.path.join(tempfile.mkdtemp(), "yahoo.cookies")
 
 
-def ycurl(url, retries=3, timeout=30):
+LOCK = threading.Lock()
+
+
+def ycurl(url, retries=3, timeout=30, save=False):
     """Yahoo answers urllib's TLS fingerprint with 429, so its requests go through curl."""
     for i in range(retries):
-        p = subprocess.run(["curl", "-sS", "-m", str(timeout), "-b", COOKIES, "-c", COOKIES,
+        p = subprocess.run(["curl", "-sS", "-m", str(timeout), "-b", COOKIES] + (["-c", COOKIES] if save else []) + [
                             "-A", UA, "-w", "\n%{http_code}", url],
                            capture_output=True, text=True)
         body, _, code = p.stdout.rpartition("\n")
@@ -110,8 +113,8 @@ def handshake():
     for i in range(6):
         host = "query1" if i % 2 == 0 else "query2"
         try:
-            ycurl("https://fc.yahoo.com", retries=1)
-            c = ycurl("https://%s.finance.yahoo.com/v1/test/getcrumb" % host, retries=1).strip()
+            ycurl("https://fc.yahoo.com", retries=1, save=True)
+            c = ycurl("https://%s.finance.yahoo.com/v1/test/getcrumb" % host, retries=1, save=True).strip()
             if c and "<" not in c and " " not in c:
                 crumb = c
                 return
@@ -157,14 +160,30 @@ FAILS = {"growth": 0}
 
 
 def growth(sym):
-    url = ("https://query1.finance.yahoo.com/v10/finance/quoteSummary/" + urllib.parse.quote(sym) +
-           "?modules=financialData,assetProfile&crumb=" + urllib.parse.quote(crumb))
-    try:
-        r = json.loads(ycurl(url, retries=3, timeout=20))["quoteSummary"]["result"][0]
-    except Exception as e:
+    r = None
+    for attempt in range(3):
+        url = ("https://query1.finance.yahoo.com/v10/finance/quoteSummary/" + urllib.parse.quote(sym) +
+               "?modules=financialData,assetProfile&crumb=" + urllib.parse.quote(crumb))
+        used = crumb
+        try:
+            r = json.loads(ycurl(url, retries=2, timeout=20))["quoteSummary"]["result"][0]
+            break
+        except Exception as e:
+            if "401" in str(e) and attempt < 2:
+                with LOCK:
+                    if crumb == used:  # nobody refreshed it yet
+                        FAILS["rehandshake"] = FAILS.get("rehandshake", 0) + 1
+                        try:
+                            handshake()
+                        except Exception as he:
+                            log("re-handshake failed", he)
+                continue
+            FAILS["growth"] += 1
+            if FAILS["growth"] <= 5:
+                log("growth error", sym, str(e)[:120])
+            return sym, None
+    if r is None:
         FAILS["growth"] += 1
-        if FAILS["growth"] <= 5:
-            log("growth error", sym, str(e)[:120])
         return sym, None
     fd = r.get("financialData") or {}
     raw = lambda k: (fd.get(k) or {}).get("raw")
@@ -287,7 +306,7 @@ def main():
                 if v is not None:
                     data[s][k] = v
 
-    log("growth failures:", FAILS["growth"])
+    log("growth failures:", FAILS["growth"], "re-handshakes:", FAILS.get("rehandshake", 0))
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     shards = {}
     for s, d in data.items():
