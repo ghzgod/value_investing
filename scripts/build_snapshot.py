@@ -161,8 +161,10 @@ def growth(sym):
            "?modules=financialData,assetProfile&crumb=" + urllib.parse.quote(crumb))
     try:
         r = json.loads(ycurl(url, retries=3, timeout=20))["quoteSummary"]["result"][0]
-    except Exception:
+    except Exception as e:
         FAILS["growth"] += 1
+        if FAILS["growth"] <= 5:
+            log("growth error", sym, str(e)[:120])
         return sym, None
     fd = r.get("financialData") or {}
     raw = lambda k: (fd.get(k) or {}).get("raw")
