@@ -68,6 +68,9 @@ em { font-style: italic; }
 .tape__item b { font-weight: 700; letter-spacing: 0.06em; }
 .tape__item .up { color: oklch(78% 0.13 150); }
 .tape__item .down { color: oklch(72% 0.15 27); }
+/* dark theme flips the tape to a cream band, so the moves need dark greens and reds to read */
+html[data-theme="dark"] .tape__item .up { color: oklch(44% 0.12 150); }
+html[data-theme="dark"] .tape__item .down { color: oklch(47% 0.16 27); }
 @keyframes tape { from { transform: translateX(0); } to { transform: translateX(-50%); } }
 @media (prefers-reduced-motion: reduce) { .tape__track { animation: none; } }
 
