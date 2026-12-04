@@ -146,7 +146,7 @@ section { margin-top: clamp(2.2rem, 5vw, 3.5rem); }
 .assumptions { margin-top: 1.1rem; }
 .assumptions summary {
   cursor: pointer; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.14em;
-  color: var(--ink-soft); width: max-content;
+  color: var(--ink-soft); max-width: 100%;
 }
 .assumptions__grid { display: flex; gap: 1.2rem; flex-wrap: wrap; margin-top: 0.9rem; }
 .assumptions label { margin: 0; }
