@@ -180,6 +180,7 @@ input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
 .verdict__label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-soft); }
 .verdict__num { font-family: var(--f-display); font-weight: 900; font-variant-numeric: tabular-nums; }
 .verdict__price { font-size: 1.6rem; }
+.verdict__note { font-size: 0.78rem; color: var(--ink-soft); margin: 0 0 0.4rem; text-align: right; }
 .verdict__asof { font-size: 0.72rem; color: var(--ink-faint); margin: -0.25rem 0 0.1rem; text-align: right; }
 .verdict__value { font-size: 1.6rem; }
 .verdict__divider { border: none; border-top: 1px solid var(--rule); margin: 0.4rem 0; }
