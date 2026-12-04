@@ -153,12 +153,16 @@ def quote_batch(syms):
     return out
 
 
+FAILS = {"growth": 0}
+
+
 def growth(sym):
     url = ("https://query1.finance.yahoo.com/v10/finance/quoteSummary/" + urllib.parse.quote(sym) +
            "?modules=financialData,assetProfile&crumb=" + urllib.parse.quote(crumb))
     try:
-        r = json.loads(ycurl(url, retries=2, timeout=20))["quoteSummary"]["result"][0]
+        r = json.loads(ycurl(url, retries=3, timeout=20))["quoteSummary"]["result"][0]
     except Exception:
+        FAILS["growth"] += 1
         return sym, None
     fd = r.get("financialData") or {}
     raw = lambda k: (fd.get(k) or {}).get("raw")
@@ -232,9 +236,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="data/us")
     ap.add_argument("--only", help="comma list of symbols (smoke test)")
-    ap.add_argument("--growth-budget", type=int, default=900, help="seconds")
+    ap.add_argument("--growth-budget", type=int, default=1800, help="seconds")
     ap.add_argument("--history-budget", type=int, default=1500, help="seconds")
-    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--workers", type=int, default=2)
     a = ap.parse_args()
 
     uni = universe()
@@ -281,6 +285,7 @@ def main():
                 if v is not None:
                     data[s][k] = v
 
+    log("growth failures:", FAILS["growth"])
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     shards = {}
     for s, d in data.items():
