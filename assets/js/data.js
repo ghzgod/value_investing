@@ -74,6 +74,31 @@ export async function fetchHistory(ticker) {
   }
 }
 
+let _cryptoPromise;
+function loadCrypto() {
+  if (!_cryptoPromise) _cryptoPromise = fetchJson('data/us/crypto.json').catch(() => null);
+  return _cryptoPromise;
+}
+
+// Look a coin up in the snapshot's crypto file. Resolves { rec, generated, count }
+// (rec null when the coin isn't covered) or { rec: null, generated: null, unavailable: true }.
+export async function lookupCrypto(sym) {
+  const file = await loadCrypto();
+  if (!file?.t) return { rec: null, generated: null, unavailable: true };
+  return { rec: file.t[sym] || null, generated: file.generated, count: Object.keys(file.t).length };
+}
+
+// Monthly closes for a coin, or [] when none were captured.
+export async function fetchCryptoHistory(sym) {
+  try {
+    const h = await fetchJson(`data/us/c/${encodeURIComponent(sym)}.json`);
+    if (!h?.d || !h?.c) return [];
+    return h.d.map((date, i) => ({ date, close: h.c[i] }));
+  } catch (_) {
+    return [];
+  }
+}
+
 const EMPTY_FUND = { source: 'none', name: null, sector: null, eps: null, forwardEps: null,
   earningsGrowth: null, growth: null, revGrowth: null, marketCap: null, pe: null, pb: null, bookValue: null };
 

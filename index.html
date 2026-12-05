@@ -41,17 +41,17 @@
 
 <main class="wrap">
   <!-- Search -->
-  <section class="search" aria-label="Look up a stock">
+  <section class="search" aria-label="Look up a stock or coin">
     <form id="lookupForm" class="search__form" autocomplete="off">
       <label class="search__label" for="ticker">Ticker symbol</label>
       <div class="search__row">
         <input id="ticker" class="search__input" name="ticker" type="text"
-               inputmode="latin" maxlength="7" placeholder="AAPL" spellcheck="false"
+               inputmode="latin" maxlength="8" placeholder="AAPL" spellcheck="false"
                aria-describedby="searchHint" />
         <button class="btn btn--primary" type="submit" id="lookupBtn">Appraise</button>
       </div>
       <p class="search__hint" id="searchHint">
-        Enter a US-listed ticker. Prices and earnings come from a snapshot refreshed several times each trading day.
+        Enter a US-listed ticker, or a major coin such as BTC or DOGE. Prices come from a snapshot refreshed several times each trading day.
       </p>
     </form>
 
